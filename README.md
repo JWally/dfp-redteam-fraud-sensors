@@ -1,6 +1,6 @@
 # Fraud Sensors Cohort — Ravelin, Socure, Deduce
 
-Three fraud-decision vendors, three completely different trust models: Ravelin ships a genuinely open-source client (Apache-2.0) whose device ID is a **client-minted UUID** but whose card crypto is real AES-GCM+RSA; Socure ships a public but key-gated SDK that hands you a **server-issued session token**; Deduce has **no client sensor at all** — it's a server-to-server identity graph. The sharpest surprise: the most "transparent" vendor here (Ravelin) is also the one whose device identity you can mint yourself, because it's just `rjs-` + a UUID in a cookie.
+Three fraud-decision vendors, three completely different trust models: Ravelin ships a genuinely open-source client (Apache-2.0) whose device ID is a **client-minted UUID** but whose card crypto is real AES-GCM+RSA; Socure ships a public but key-gated SDK that hands you a **server-issued session token** — and, on a second, deeper read of the bundle, turns out to be hiding a **full DFP-grade fingerprint stack** behind a KYC/ID-proofing pitch; Deduce has **no client sensor at all** — it's a server-to-server identity graph. The sharpest surprise: the most "transparent" vendor here (Ravelin) is also the one whose device identity you can mint yourself, because it's just `rjs-` + a UUID in a cookie. The second-sharpest: the vendor that markets itself as identity-proofing is quietly running canvas, WebGL, AudioContext, WebRTC/STUN, battery, and UA-CH probes.
 
 ---
 
@@ -8,11 +8,11 @@ Three fraud-decision vendors, three completely different trust models: Ravelin s
 
 | | Ravelin | Socure | Deduce |
 |---|---|---|---|
-| **Read** | 🟢 source-level (Apache-2.0) | 🟢 public SDK | 🟢 public docs/tag |
-| **Tamper** | 🟡 sensor fields accepted at ingestion | ⚪ not exercised (key-gated) | ⚪ n/a (no client sensor) |
+| **Read** | 🟢 source-level (Apache-2.0) | 🟢 public SDK (v2.12.0, `platform:"WEB"`) | 🟢 public docs/tag |
+| **Tamper** | 🟡 sensor fields accepted at ingestion | 🟡 anti-hook/anti-tamper logic present (not exercised) | ⚪ n/a (no client sensor) |
 | **Mint** | 🟢 client UUID (`rjs-…`) | 🔴 server-issued session token | ⚪ n/a |
 | **Verdict** | 🟡 session bootstrap observed; event-stream scoring opaque | — not probed | — not probed |
-| **Proof model** | Event-stream ingestion + JS sensor, server-issued session | KYC/ID: PII + document + device, server-driven | Identity graph (login/ATO), sensor-light |
+| **Proof model** | Event-stream ingestion + JS sensor, server-issued session | KYC/ID: PII + document + **full fingerprint stack**, server-driven | Identity graph (login/ATO), sensor-light |
 | **Reviewed grade** | — (none recorded) | — (none recorded) | — (none recorded) |
 | **Scope** | Public assets only; no tenant/merchant traffic | Public SDK; no tenant key obtained | Tag-only; graph not exercised |
 
@@ -32,13 +32,14 @@ Three bundles, cleanly separated:
 
 The authoritative decision lives on the **server-side event stream** (orders, logins, payments) correlated against the sensor session. The sensor bootstraps with a **server-issued value**, then beacons device context. Device fingerprint is *contextual*, not authoritative.
 
-### Socure — Digital Intelligence Web SDK
+### Socure — Digital Intelligence Web SDK v2.12.0
 
-- Loader: `https://sdk.dv.socure.io/latest/device-risk-sdk.js` (292 KB, public, exports `SigmaDeviceManager`), keyed by `data-public-key` / `sdkKey`.
-- Endpoints: `ingestion.dv.socure.io`, `network.dv.socure.io`, `analytics.dv.socure.io`.
+- Loader: `https://sdk.dv.socure.io/latest/device-risk-sdk.js` (292 KB, public, exports `SigmaDeviceManager`), keyed by `data-public-key` / `sdkKey`. Payload self-identifies as `sdkVersion:"2.12.0"`, `platform:"WEB"`.
+- Endpoints: `ingestion.dv.socure.io`, **`ingestion.dv.socure.us`** (regional), `network.dv.socure.io`, `analytics.dv.socure.io`.
 - First-party device cookie: `_s_did`.
-- `SigmaDeviceManager.getSessionToken()` returns a **server session token** that the merchant passes to the RiskOS API as `di_session_token`. The browser side is capture + device context; the decision is server-side on the identity graph plus document analysis.
-- Behavioral capture: form-field timing, copy/paste, navigation contexts. Response carries `actorClassification` (person / script / AI-agent).
+- `SigmaDeviceManager.getSessionToken()` returns a **server session token** that the merchant passes to the RiskOS API as `di_session_token`. The browser side is capture + client-side SHA-256 hashing + device context; the decision is server-side on the identity graph plus document analysis.
+- **The "device context" is a full fingerprint stack.** The bundle ships `CanvasSensor`, `AudioSensor` (`OfflineAudioContext`, 10 kHz oscillator, 4500-sample slice, `audioHash`), `WebRtcSensor` (STUN to `stun.l.google.com:19302` via `createDataChannel`), `BatterySensor`, WebGL `WEBGL_debug_renderer_info` (unmasked GPU vendor/renderer + `MAX_TEXTURE_SIZE`), UA-CH `getHighEntropyValues(["architecture","model","platform","platformVersion","fullVersionList"])`, and `navigator.mediaDevices.enumerateDevices()` gated on camera `PermissionStatus.ALLOWED`. This is DFP-grade, not "context."
+- Behavioral capture: form-field timing, `CUT / PASTE / AUTOFILL / REPLACEMENT` input events, `visibilitychange` lifecycle traps, navigation contexts. Response carries `actorClassification` (person / script / AI-agent).
 
 ### Deduce — server-to-server
 
@@ -52,7 +53,7 @@ Deduce's own integration docs say it plainly: **"via API, with no waiting for Ja
 
 **Ravelin — source read (the chokepoint is the source tree).** Because `github.com/unravelin/ravelinjs` is fully open source, there's no reverse-engineering step: you read `src/encrypt.ts` and `src/bot/detectors/{automation,environment}` directly. The interesting boundary is the **crypto envelope**, and it holds up. The device-ID boundary does not — it's a UUID the client writes itself.
 
-**Socure — loader read, live path blocked.** The SDK is public and readable, but every meaningful call needs a tenant `sdkKey` we did not obtain. We confirmed the session-token handoff shape (`getSessionToken()` → `di_session_token`) and the behavioral-capture surface from the public bundle. **Live capture was not exercised** — no tenant key, no merchant traffic.
+**Socure — loader read, live path blocked, bundle dissected.** The SDK is public and readable, but every meaningful call needs a tenant `sdkKey` we did not obtain. We confirmed the session-token handoff shape (`getSessionToken()` → `di_session_token`) and, on a second pass, statically dissected the full bundle (`artifacts/socure-device-risk-sdk.js`) to enumerate the sensor surface: canvas, WebGL, AudioContext, battery, WebRTC/STUN, UA-CH, media-device enumeration, window-global enumeration, `evalLength`, `pdfViewerEnabled`/`plugins`, plus `prepareStackTrace` / native `Function.prototype.toString` anti-hook checks. **Live capture was not exercised** — no tenant key, no merchant traffic.
 
 **Deduce — tag capture only.** We captured the ingest beacon and confirmed the decision surface is the server-side identity graph. There is no client device-fingerprint sensor to dissect. The graph and the decision were not exercised.
 
@@ -65,10 +66,12 @@ Deduce's own integration docs say it plainly: **"via API, with no waiting for Ja
 | Vendor | Signals observed | Tells |
 |---|---|---|
 | **Ravelin** | Device/browser fingerprint, behavioral events, event-context (order/login) from merchant stream | `webdriver` (~8 refs), headless (~15 refs), Selenium detection in `src/bot/detectors/{automation,environment}` |
-| **Socure** | PII fields, document images, selfie/liveness, device/browser context, behavioral timing (form-field timing, copy/paste, navigation) | `actorClassification` = person / script / AI-agent |
+| **Socure** | PII fields, document images, selfie/liveness; **canvas, WebGL (unmasked GPU), AudioContext, battery, WebRTC/STUN, UA-CH high-entropy, media-device enumeration, window-global enumeration, `evalLength`, `pdfViewerEnabled`/`plugins`**; behavioral timing (`CUT/PASTE/AUTOFILL/REPLACEMENT`, `visibilitychange`) | `webDriver:navigator.webdriver`, `probedWindows`/`windowGlobalCount`/`windowGlobals`, `evalLength`, `prepareStackTrace` + native `Function.prototype.toString` source check; `actorClassification` = person / script / AI-agent |
 | **Deduce** | Email + session context, device/browser fingerprint, IP | Graph combines these across accounts |
 
 **Tamper result (Ravelin):** we altered `webdriver` and the UA on the sensor beacons — **accepted at ingestion**. No client-side lie-detection was observed in this build; sensor fields were accepted without recomputation. That's a real finding: the sensor is contextual, and the server-side event stream is what actually drives the decision.
+
+**Tamper result (Socure):** not exercised (key-gated), but the bundle *does* carry anti-hook/anti-tamper logic — `prepareStackTrace` / `Error.captureStackTrace` scrubbing and a native `Function.prototype.toString` source check (`/\n\s*at [^:]*:[^\n]*/`). Socure is actively looking for patched natives and injected globals, not just reading UA. That's a materially different posture from Ravelin's ingestion-accepts-everything behavior.
 
 **Same-bots matrix:** not run for this cohort — Socure's live path is key-gated and Deduce has no client sensor to feed a bot matrix. Ravelin's detector source was read, not exercised against a bot corpus.
 
@@ -80,6 +83,10 @@ Deduce's own integration docs say it plainly: **"via API, with no waiting for Ja
 - **Ravelin's device ID is a client-minted UUID.** `this.prefix + uuid()` → `rjs-…`, stored in the `ravelinDeviceId` cookie for 365 days. Docs say "opaque"; source says "mintable." Sift-class client-asserted identity.
 - **Ravelin's card envelope is the real deal.** `sjcl` **AES-GCM** (128-bit tag) of the payload under a random AES key, then `pubKey.encrypt(aesKeyB64 + '|' + ivB64)` — **RSA** to the server's `rsaKey` — plus a **SHA-256** signature of the RSA key string. Same family as Keyring/Arkose: sealed to a server public key. Not broken.
 - **Ravelin lets you move the beacon off `*.ravelin.click`.** A custom `api` base exists specifically so integrators can route around ad-blockers. Pragmatic, and a tell for anyone fingerprinting the vendor by hostname.
+- **Socure ships a full fingerprint stack, not just "device context."** `CanvasSensor`, `AudioSensor` (`OfflineAudioContext`, 10 kHz oscillator, 4500-sample slice), `WebRtcSensor` (STUN to `stun.l.google.com:19302` via `createDataChannel`), `BatterySensor`, WebGL `WEBGL_debug_renderer_info` (unmasked GPU vendor/renderer), UA-CH `getHighEntropyValues`, and `enumerateDevices` — a DFP-grade surface hiding behind a KYC/ID-proofing pitch. The WebRTC/STUN probe is a real local/public IP + NAT-type side-channel, not just "context."
+- **Socure's behavioral taxonomy names `AUTOFILL` and `REPLACEMENT` alongside `CUT`/`PASTE`.** That's an explicit agent/automation tell: programmatic form-fill and value-replacement are first-class events, not just human copy/paste.
+- **Socure probes anti-detect and anti-hook surfaces directly.** `webDriver:navigator.webdriver`, `probedWindows`, `windowGlobalCount`, `windowGlobals`, `evalLength`, plus `prepareStackTrace`/native `Function.prototype.toString` source checks — it's looking for injected globals, patched natives, and automation flags, not just reading UA.
+- **Socure hashes client-side and pins its version.** `crypto.subtle.digest("SHA-256", …)` hex-encodes sensor payloads before beaconing; payload carries `sdkVersion:"2.12.0"`, `platform:"WEB"`, and beacons to both `ingestion.dv.socure.io` and `ingestion.dv.socure.us`.
 - **Socure's `actorClassification` names AI agents explicitly.** person / script / AI-agent is a 2026-shaped taxonomy — most vendors still collapse the last two.
 - **Socure's session token is server-issued.** `getSessionToken()` → `di_session_token` means the browser can't mint its own session; the merchant backend brokers it. That's the opposite of Ravelin's client-minted device ID.
 - **Deduce's pitch is the absence of JS.** "No waiting for JavaScript" is a positioning statement against exactly the sensor-heavy vendors in this cohort — and it's honest: there's nothing client-side to fingerprint.
@@ -107,10 +114,13 @@ Deduce's own integration docs say it plainly: **"via API, with no waiting for Ja
 - Document + PII + device combination for identity-proofing steps (e.g., high-value onboarding).
 - Server-issued session token brokered by the merchant backend.
 - `actorClassification` taxonomy that distinguishes script from AI-agent.
+- **A genuinely deep fingerprint stack** (canvas, WebGL, AudioContext, WebRTC/STUN, battery, UA-CH, media-device enumeration) plus anti-hook/anti-tamper logic — if you want a heavy sensor, this is one.
+- Client-side SHA-256 hashing of sensor payloads before beaconing.
 
 **Avoid:**
 - Using it as a substitute for a transaction-fraud sensor — it answers *"is this a real person,"* not *"is this a fraudulent order."*
 - Assuming the public SDK means a public live path — every meaningful call is key-gated.
+- Assuming "KYC/ID-proofing" means "light sensor" — the bundle is a full DFP surface. Budget for the fingerprinting and the WebRTC/STUN IP probe in your privacy review.
 
 ### Deduce
 
@@ -122,7 +132,7 @@ Deduce's own integration docs say it plainly: **"via API, with no waiting for Ja
 - Treating it as a payment-fraud device sensor — it's a different tool.
 - Ignoring the consent/regulatory burden of cross-merchant graph matching.
 
-**Cohort-level takeaway:** "open source" and "tamper-resistant" are orthogonal. Ravelin is the most transparent client here and the easiest device ID to mint; Socure is the least transparent live path and the hardest session to forge; Deduce sidesteps the whole question by not shipping a sensor. Pick the trust model that matches the question you're actually asking.
+**Cohort-level takeaway:** "open source" and "tamper-resistant" are orthogonal, and "identity-proofing" and "sensor-light" are too. Ravelin is the most transparent client here and the easiest device ID to mint; Socure is the least transparent live path, the hardest session to forge, and — on a second read — the heaviest fingerprint stack in the cohort; Deduce sidesteps the whole question by not shipping a sensor. Pick the trust model that matches the question you're actually asking.
 
 ---
 
@@ -146,12 +156,15 @@ git clone https://github.com/unravelin/ravelinjs
 # Socure — pull the public SDK bundle (no tenant key required to read it)
 curl -sO https://sdk.dv.socure.io/latest/device-risk-sdk.js
 # exports SigmaDeviceManager; live calls require data-public-key / sdkKey
+# static RE: grep for CanvasSensor, AudioSensor, WebRtcSensor, BatterySensor,
+#   WEBGL_debug_renderer_info, getHighEntropyValues, enumerateDevices,
+#   prepareStackTrace, evalLength, probedWindows, sdkVersion
 
 # Deduce — inspect the thin ingest pixel
 # @deduce-com/deduce-ingest emits dd.html(email); decision is server-to-server Insights API
 ```
 
-**Artifacts:** see `artifacts/` for captured beacons and bundle snapshots; `scripts/` for the recon harness used to pull the public assets above.
+**Artifacts:** see `artifacts/` for captured beacons and bundle snapshots (`artifacts/socure-device-risk-sdk.js` is the Socure bundle dissected above); `scripts/` for the recon harness used to pull the public assets above.
 
 **Writeups in this repo:** `README.md` (this file).
 
@@ -159,4 +172,4 @@ curl -sO https://sdk.dv.socure.io/latest/device-risk-sdk.js
 
 ## Scope Note
 
-Public assets only — the open-source `ravelinjs` repo, the public Socure SDK bundle and docs, and Deduce's public integration documentation. **No tenant keys were used, no merchant traffic was generated, and no protected endpoint was called.** Socure's live capture path was not exercised (no `sdkKey` obtained); Deduce's identity graph and decision were not exercised; Ravelin's event-stream scoring was not exercised. Findings are stated at the depth actually reached — never overstated.
+Public assets only — the open-source `ravelinjs` repo, the public Socure SDK bundle and docs, and Deduce's public integration documentation. **No tenant keys were used, no merchant traffic was generated, and no protected endpoint was called.** Socure's live capture path was not exercised (no `sdkKey` obtained); Deduce's identity graph and decision were not exercised; Ravelin's event-stream scoring was not exercised. The Socure findings above are from static RE of the public bundle (`files_scanned=1`); Ravelin's source-read claims stand on the upstream repo, not local artifacts. Findings are stated at the depth actually reached — never overstated.
