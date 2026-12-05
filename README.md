@@ -228,3 +228,4 @@ curl -sO https://sdk.dv.socure.io/latest/device-risk-sdk.js
 ## Scope Note
 
 Public assets only — the open-source `ravelinjs` repo, the public Socure SDK bundle and docs, and Deduce's public integration documentation. **No tenant keys were used, no merchant traffic was generated, and no protected endpoint was called.** Socure's live capture path was not exercised (no `sdkKey` obtained); Deduce's identity graph and decision were not exercised; Ravelin's event-stream scoring was not exercised. The Socure findings above are from static RE of the public bundle (`files_scanned=1`); Ravelin's source-read claims stand on the upstream repo, not local artifacts. Findings are stated at the depth actually reached — never overstated.
+- **Deep static RE companion (2026-12-05):** [`DEEP_STATIC_RE_2026_12_05.md`](DEEP_STATIC_RE_2026_12_05.md)
